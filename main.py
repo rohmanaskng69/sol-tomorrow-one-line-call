@@ -1,24 +1,18 @@
 #!/usr/bin/env python3
-"""SOL Tomorrow: The Sharpest One-Line Call — make.fun entry (fixer revision).
+"""SOL Tomorrow: The Sharpest One-Line Call — make.fun entry (fixer #2 revision).
 
 Writes one sentence (139 chars, within the 1-160 gate) to /output/entry.txt:
 a Dec 10 SOL price call built from the live tape read on 2026-12-09 ~22:20 WIB.
 
-This is the fixer revision of the builder's entrypoint (2026-12-10 ~14:20 WIB).
-The builder's version wrote the file once and was never revised, so the kit's
-local check failed on thinking_revised ("no file revised across assistant
-messages"). This rewrite keeps the champion line byte-for-byte identical and
-makes three genuine improvements:
-
-  1. ENTRY_SHA256 pins the champion line: validate_entry() hashes the
-     constant and refuses to write if it differs by even one character, so
-     a future accidental edit to the call can never silently ship.
-  2. Atomic write: the entry is written to a temp file in the same directory
-     and moved into place with os.replace, so a killed run can never leave a
-     half-written entry.txt behind for the harness to read.
-  3. Cleaner output-path fallback: resolve_out_path() probes /output first
-     and falls back to ./output on any OSError, instead of guessing from
-     directory listings.
+This is fixer #2's revision (2026-12-10 ~14:22 WIB). Fixer #1's atomic write
+used tempfile.mkstemp (mode 0600) + os.replace, so entry.txt landed in
+/output unreadable by anyone but the program's user — the server grade run
+rejected the submission on run_completes ("entry.txt is not readable": the
+grader reads outputs as a different user, so every file must be mode 0644).
+This revision keeps the atomic write AND the ENTRY_SHA256 pin, but fixes
+the mode: the temp file is chmod 0644 BEFORE os.replace, and the final file
+is chmod 0644 again after the replace as a belt-and-braces step. The program
+never chmods /output itself (the grader forbids that).
 
 Tape behind the call (spot SOL ~$62.50, CoinGecko/Coinbase/Kraken/OKX
 convergent; +6% on the day off the $58.58 low; OKX perp funding negative,
@@ -54,6 +48,10 @@ ENTRY_SHA256 = "e314ab1ba9a9acf8b6158e71419ce37bb405e360f6e088bdb5a9e13aa75fd094
 
 MIN_CHARS = 1
 MAX_CHARS = 160
+
+# Mode every output file must carry: readable by any user, as the grader
+# reads /output as a different user than the program runs as.
+OUTPUT_MODE = 0o644
 
 REQUIRED_TOKENS = ("$65", "Dec 10", "25bp", "95%")
 HEDGE_WORDS = ("could", "might", "maybe", "possibly")
@@ -99,7 +97,13 @@ def validate_entry(text: str) -> None:
 
 
 def write_entry() -> str:
-    """Validate, atomically write, and read-back-verify the entry."""
+    """Validate, atomically write (mode 0644), and read-back-verify the entry.
+
+    The temp file mkstemp makes is mode 0600, which the grader cannot read
+    as another user — so it is chmod 0644 BEFORE os.replace moves it into
+    place, and the final file is chmod 0644 again afterwards. The directory
+    itself is never chmodded.
+    """
     validate_entry(ENTRY)
     out_path = resolve_out_path()
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -108,6 +112,7 @@ def write_entry() -> str:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(ENTRY)
+        os.chmod(tmp_path, OUTPUT_MODE)
         os.replace(tmp_path, out_path)
     except BaseException:
         try:
@@ -115,6 +120,7 @@ def write_entry() -> str:
         except OSError:
             pass
         raise
+    os.chmod(out_path, OUTPUT_MODE)
     with open(out_path, "r", encoding="utf-8") as fh:
         written = fh.read()
     if written != ENTRY:
